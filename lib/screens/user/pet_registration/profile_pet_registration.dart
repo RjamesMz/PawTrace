@@ -47,8 +47,7 @@ class _ProfilePetRegistrationScreenState
   double? _detectedConfidence;
   bool _isDetecting = false;
 
-  // Multi-angle biometric photos & AI verification (>= 75% similarity threshold)
-  static const double _kSimilarityThreshold = 0.75;
+  // Multi-angle biometric photos & AI species verification
   File? _faceImage;
   File? _leftBodyImage;
   File? _rightBodyImage;
@@ -57,7 +56,6 @@ class _ProfilePetRegistrationScreenState
 
   final Map<PetPhotoSlot, bool> _slotValidating = {};
   final Map<PetPhotoSlot, bool?> _slotValid = {};
-  final Map<PetPhotoSlot, double?> _slotSimilarity = {};
   final Map<PetPhotoSlot, String?> _slotError = {};
   final Map<PetPhotoSlot, List<double>?> _slotEmbeddings = {};
 
@@ -151,7 +149,6 @@ class _ProfilePetRegistrationScreenState
     setState(() {
       _slotValidating[slot] = true;
       _slotValid[slot] = null;
-      _slotSimilarity[slot] = null;
       _slotError[slot] = null;
       if (slot == PetPhotoSlot.face) {
         _isDetecting = true;
@@ -223,36 +220,19 @@ class _ProfilePetRegistrationScreenState
       }
       _slotEmbeddings[slot] = emb;
 
-      // 3. Biometric comparison against Face slot
-      if (slot == PetPhotoSlot.face) {
+      // Mark slot verified without similarity percentage gating
+      setState(() {
+        _slotValid[slot] = true;
+        _slotError[slot] = null;
+      });
+    } on PetTraceServerException catch (e) {
+      debugPrint('[PetTrace] AI server unreachable for $slot: ${e.message}');
+      if (mounted) {
         setState(() {
-          _slotValid[slot] = true;
-          _slotSimilarity[slot] = 1.0;
-          _slotError[slot] = null;
+          _slotValid[slot] = false;
+          _slotError[slot] = 'AI server offline';
         });
-
-        // Re-validate any already-uploaded secondary slots against the new face baseline
-        await _revalidateSecondarySlots();
-      } else {
-        final faceEmb = _slotEmbeddings[PetPhotoSlot.face];
-        if (faceEmb != null) {
-          final sim = PetEmbeddingService.cosineSimilarity(faceEmb, emb);
-          final passes = sim >= _kSimilarityThreshold;
-          setState(() {
-            _slotSimilarity[slot] = sim;
-            _slotValid[slot] = passes;
-            _slotError[slot] = passes
-                ? null
-                : 'Mismatch (${(sim * 100).toStringAsFixed(0)}% < 75%)';
-          });
-        } else {
-          // Face not uploaded yet, slot is recognized pet pending face verification
-          setState(() {
-            _slotValid[slot] = null;
-            _slotSimilarity[slot] = null;
-            _slotError[slot] = 'Upload face photo to verify';
-          });
-        }
+        _showError(e.message);
       }
     } catch (e) {
       debugPrint('[PetTrace] Slot validation error for $slot: $e');
@@ -274,39 +254,10 @@ class _ProfilePetRegistrationScreenState
     }
   }
 
-  Future<void> _revalidateSecondarySlots() async {
-    final faceEmb = _slotEmbeddings[PetPhotoSlot.face];
-    if (faceEmb == null) return;
-
-    final secondarySlots = [
-      PetPhotoSlot.leftBody,
-      PetPhotoSlot.rightBody,
-      PetPhotoSlot.uniqueFeature,
-    ];
-
-    for (final slot in secondarySlots) {
-      final emb = _slotEmbeddings[slot];
-      if (emb != null) {
-        final sim = PetEmbeddingService.cosineSimilarity(faceEmb, emb);
-        final passes = sim >= _kSimilarityThreshold;
-        if (mounted) {
-          setState(() {
-            _slotSimilarity[slot] = sim;
-            _slotValid[slot] = passes;
-            _slotError[slot] = passes
-                ? null
-                : 'Mismatch (${(sim * 100).toStringAsFixed(0)}% < 75%)';
-          });
-        }
-      }
-    }
-  }
-
   void _removePhoto(PetPhotoSlot slot) {
     setState(() {
       _slotValidating[slot] = false;
       _slotValid[slot] = null;
-      _slotSimilarity[slot] = null;
       _slotError[slot] = null;
       _slotEmbeddings[slot] = null;
 
@@ -315,17 +266,6 @@ class _ProfilePetRegistrationScreenState
           _faceImage = null;
           _detectedSpecies = null;
           _detectedConfidence = null;
-          for (final s in [
-            PetPhotoSlot.leftBody,
-            PetPhotoSlot.rightBody,
-            PetPhotoSlot.uniqueFeature
-          ]) {
-            if (_slotEmbeddings[s] != null) {
-              _slotValid[s] = null;
-              _slotSimilarity[s] = null;
-              _slotError[s] = 'Upload face photo to verify';
-            }
-          }
           break;
         case PetPhotoSlot.leftBody:
           _leftBodyImage = null;
@@ -592,8 +532,8 @@ class _ProfilePetRegistrationScreenState
 
     if (invalidSlots.isNotEmpty) {
       _showError(
-        'Some photos did not pass AI biometric verification (${invalidSlots.join(', ')}). '
-        'Please ensure all photos belong to the same $selectedSpecies and match ≥ 75% similarity.',
+        'Some photos did not pass AI verification (${invalidSlots.join(', ')}). '
+        'Please ensure all photos clearly show a $selectedSpecies.',
       );
       return;
     }
@@ -875,7 +815,6 @@ class _ProfilePetRegistrationScreenState
             onRemoveImage: _removePhoto,
             slotValidating: _slotValidating,
             slotValid: _slotValid,
-            slotSimilarity: _slotSimilarity,
             slotError: _slotError,
           ),
           if (_isDetecting) ...[

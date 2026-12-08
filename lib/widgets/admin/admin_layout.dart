@@ -5,6 +5,7 @@ import '../../core/app_constants.dart';
 import '../../core/app_routes.dart';
 import '../../services/auth/auth_service.dart';
 import 'admin_sidebar.dart';
+import 'web/admin_web_layout.dart';
 import '../user/bottom_nav_bar.dart';
 import '../common/notification_bell_button.dart';
 
@@ -40,15 +41,20 @@ class AdminLayout extends StatefulWidget {
 }
 
 class _AdminLayoutState extends State<AdminLayout> {
-  String _adminName = 'Admin';
-  String? _photoUrl;
-  UserRole _role = UserRole.admin;
+  static String _cachedAdminName = 'Admin';
+  static String? _cachedPhotoUrl;
+  static UserRole _cachedRole = UserRole.admin;
+
+  String _adminName = _cachedAdminName;
+  String? _photoUrl = _cachedPhotoUrl;
+  UserRole _role = _cachedRole;
 
   @override
   void initState() {
     super.initState();
     if (widget.role != null) {
       _role = widget.role!;
+      _cachedRole = _role;
     }
     AuthService.instance.profileNotifier.addListener(_onProfileChanged);
     _loadProfile();
@@ -66,8 +72,12 @@ class _AdminLayoutState extends State<AdminLayout> {
       setState(() {
         final first = profile['first_name']?.toString() ?? '';
         final surname = profile['surname']?.toString() ?? '';
-        if (first.isNotEmpty) _adminName = '$first $surname'.trim();
+        if (first.isNotEmpty) {
+          _adminName = '$first $surname'.trim();
+          _cachedAdminName = _adminName;
+        }
         _photoUrl = profile['photo_url']?.toString();
+        _cachedPhotoUrl = _photoUrl;
       });
     }
   }
@@ -76,13 +86,16 @@ class _AdminLayoutState extends State<AdminLayout> {
     final role = await AuthService.instance.getCurrentUserRole();
     final profile = await AuthService.instance.getCurrentUserProfile();
     if (!mounted) return;
-    String name = 'Admin';
+    String name = _adminName;
     if (profile != null) {
       final first = profile['first_name']?.toString() ?? '';
       final surname = profile['surname']?.toString() ?? '';
       if (first.isNotEmpty) name = '$first $surname'.trim();
       _photoUrl = profile['photo_url']?.toString();
     }
+    _cachedAdminName = name;
+    _cachedPhotoUrl = _photoUrl;
+    _cachedRole = role;
     setState(() {
       _adminName = name;
       _role = role;
@@ -127,6 +140,10 @@ class _AdminLayoutState extends State<AdminLayout> {
     );
   }
 
+  Widget _buildSmoothChild() {
+    return widget.child;
+  }
+
   // ─── Mobile Layout ────────────────────────────────────────────────────────
 
   Widget _buildMobileLayout() {
@@ -134,7 +151,7 @@ class _AdminLayoutState extends State<AdminLayout> {
       bottom: false, // BottomNavBar handles its own bottom insets
       child: Column(
         children: [
-          Expanded(child: widget.child),
+          Expanded(child: _buildSmoothChild()),
           BottomNavBar(currentIndex: widget.currentIndex),
         ],
       ),
@@ -159,7 +176,7 @@ class _AdminLayoutState extends State<AdminLayout> {
             children: [
               _buildTopBar(),
               Expanded(
-                child: widget.child,
+                child: _buildSmoothChild(),
               ),
             ],
           ),
@@ -211,6 +228,7 @@ class _AdminLayoutState extends State<AdminLayout> {
           InkWell(
             onTap: () {
               if (widget.currentIndex != 4) {
+                if (AdminShell.switchToTab(4)) return;
                 Navigator.pushReplacementNamed(
                     context, AppRoutes.adminSettings);
               }

@@ -12,6 +12,21 @@ class AppConstants {
   /// The global name of the application.
   static const String appName = 'PetTrace';
 
+  // ── AI Backend Configuration ──────────────────────────────────────────────
+  /// Optional compile-time override for the PetTrace AI Server base URL
+  /// (e.g. `--dart-define=AI_SERVER_URL=https://your-domain.ngrok-free.app`).
+  static const String aiServerUrlOverride =
+      String.fromEnvironment('AI_SERVER_URL', defaultValue: '');
+
+  /// Supabase `app_config` table key storing the active AI Server public URL
+  /// (e.g. ngrok static domain `https://your-domain.ngrok-free.app`).
+  static const String aiServerConfigKey = 'ai_server_url';
+
+  /// Default fallback URL used when neither [aiServerUrlOverride]
+  /// nor the Supabase `app_config` entry is available.
+  static const String defaultAiServerFallbackUrl =
+      'https://virtual-crewless-sandstone.ngrok-free.dev';
+
   // ── Logo Configuration ────────────────────────────────────────────────────
   /// CHANGE YOUR LOGO HERE:
   ///

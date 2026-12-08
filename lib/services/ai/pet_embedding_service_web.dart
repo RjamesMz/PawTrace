@@ -40,6 +40,8 @@ class PetEmbeddingService {
 
   void clearUrlCache() {}
 
+  void setManualServerUrl(String? url) {}
+
   Future<void> loadModels() async {
     debugPrint('[PetTrace] TFLite not available on web — skipping model load.');
   }

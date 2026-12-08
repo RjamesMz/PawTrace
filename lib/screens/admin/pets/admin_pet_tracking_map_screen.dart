@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -9,16 +8,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/app_colors.dart';
 import '../../../core/app_toast.dart';
-import '../../../services/geo/no_signal_mask_service.dart';
 import '../../../services/geo/reverse_geocode_service.dart';
 import '../../../widgets/admin/pet_location_map_dialog.dart'
-    show PetLocationResult, fetchPetLocation, isValidCollarId;
+    show PetLocationResult, fetchPetLocation;
 import '../../../widgets/common/photo_placeholder.dart';
-import '../../../widgets/user/locate_pet/pet_geofence_layer.dart';
 
-/// Fullscreen Admin Pet GPS Tracking and Location Map screen.
-/// Supports live realtime collar updates, accurate staleness status (Live vs Offline),
-/// responsive web & mobile layouts, and admin context info.
+/// Fullscreen Admin Lost Pet Report Location Map screen.
+/// Displays the static Lost Report Marker and report details (no live GPS pet tracking).
 class AdminPetTrackingMapScreen extends StatefulWidget {
   final Map<String, dynamic> pet;
   final PetLocationResult? initialLocation;
@@ -38,63 +34,20 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
   final _supabase = Supabase.instance.client;
   final MapController _mapController = MapController();
 
-  StreamSubscription? _locationSub;
-  Timer? _tickerTimer;
-
-  String? _collarId;
   double? _lat;
   double? _lon;
   bool _hasCoordinates = false;
-  String _sourceLabel = '';
+  String _sourceLabel = 'Lost Report Marker';
   String _address = '';
   String _lastUpdated = '';
-  int? _battery;
+  String _note = '';
   bool _isLoading = true;
   bool _isPanelCollapsed = false;
   Map<String, dynamic>? _fetchedUser;
-  bool _showNoSignalOverlay = true;
-  bool _isInNoSignal = false;
-  bool _wasInNoSignal = false;
-
-  void _checkSignalStatus(double? lat, double? lon) {
-    if (lat == null || lon == null) return;
-    final inNoSignal =
-        NoSignalMaskService.instance.isInsideNoSignalZone(lat, lon);
-    if (inNoSignal != _wasInNoSignal) {
-      _wasInNoSignal = inNoSignal;
-      if (mounted) {
-        setState(() {
-          _isInNoSignal = inNoSignal;
-        });
-      }
-    }
-  }
-
-  /// Returns true only if the collar ping was received within the last 180 seconds (3 minutes).
-  bool get _isLiveGpsActive {
-    final hasCollar = _collarId != null && _collarId!.isNotEmpty;
-    if (!hasCollar || _lastUpdated.isEmpty || _lat == null) return false;
-    try {
-      DateTime dt = DateTime.parse(_lastUpdated);
-      if (!_lastUpdated.endsWith('Z') && !_lastUpdated.contains('+')) {
-        dt = DateTime.parse('${_lastUpdated}Z');
-      }
-      final diff = DateTime.now().difference(dt.toLocal());
-      return !diff.isNegative && diff.inSeconds <= 180;
-    } catch (_) {
-      return false;
-    }
-  }
 
   @override
   void initState() {
     super.initState();
-    final rawCollar = (widget.pet['gps_id'] ??
-            (widget.pet['pets'] is Map ? widget.pet['pets']['gps_id'] : null) ??
-            '')
-        .toString()
-        .trim();
-    _collarId = isValidCollarId(rawCollar) ? rawCollar : null;
 
     if (widget.initialLocation != null) {
       if (widget.initialLocation!.hasCoordinates) {
@@ -105,34 +58,11 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
       _sourceLabel = widget.initialLocation!.sourceLabel;
       _address = widget.initialLocation!.displayAddress;
       _lastUpdated = widget.initialLocation!.timeRecorded ?? '';
-      _battery = widget.initialLocation!.battery;
+      _note = widget.initialLocation!.note ?? '';
     }
 
     _loadOwnerInfo();
     _loadInitialLocation();
-
-    NoSignalMaskService.instance.loadMask().then((_) {
-      if (mounted) {
-        _checkSignalStatus(_lat, _lon);
-        setState(() {});
-      }
-    });
-
-    if (_collarId != null && _collarId!.isNotEmpty) {
-      _listenToCollarStream();
-    }
-
-    // Refresh every 5 seconds so live/offline badge transitions dynamically
-    _tickerTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tickerTimer?.cancel();
-    _locationSub?.cancel();
-    super.dispose();
   }
 
   Future<void> _resolveAddressForCoords(double lat, double lon) async {
@@ -147,67 +77,7 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
   }
 
   Future<void> _loadInitialLocation() async {
-    // 1. If collarId wasn't on widget.pet, check the pets table by pet_id
-    if (_collarId == null || _collarId!.isEmpty) {
-      final petId = widget.pet['pet_id'] ??
-          widget.pet['id'] ??
-          (widget.pet['pets'] is Map ? widget.pet['pets']['pet_id'] : null);
-      if (petId != null) {
-        try {
-          final petRow = await _supabase
-              .from('pets')
-              .select('gps_id')
-              .eq('pet_id', petId)
-              .maybeSingle();
-          final dbCollar = petRow?['gps_id']?.toString().trim();
-          if (isValidCollarId(dbCollar) && mounted) {
-            setState(() {
-              _collarId = dbCollar;
-            });
-            _listenToCollarStream();
-          }
-        } catch (_) {}
-      }
-    }
-
-    // 2. If pet has a valid collar, fetch latest ping from gps_locations
-    if (_collarId != null && _collarId!.isNotEmpty) {
-      try {
-        final ping = await _supabase
-            .from('gps_locations')
-            .select()
-            .eq('gps_id', _collarId!)
-            .order('recorded_at', ascending: false)
-            .limit(1)
-            .maybeSingle();
-
-        if (ping != null && mounted) {
-          final pLat = (ping['lat'] as num?)?.toDouble();
-          final pLon = (ping['lon'] as num?)?.toDouble();
-          if (pLat != null && pLon != null) {
-            setState(() {
-              _lat = pLat;
-              _lon = pLon;
-              _hasCoordinates = true;
-              _lastUpdated = ping['recorded_at']?.toString() ?? _lastUpdated;
-              _battery = (ping['battery_level'] ?? ping['battery']) as int?;
-              _sourceLabel = _isLiveGpsActive
-                  ? 'Live GPS Collar'
-                  : 'Collar Offline (Last Known)';
-              _isLoading = false;
-            });
-            _checkSignalStatus(pLat, pLon);
-            _mapController.move(ll.LatLng(pLat, pLon), 16.0);
-            _resolveAddressForCoords(pLat, pLon);
-            return;
-          }
-        }
-      } catch (e) {
-        debugPrint('[AdminTracking] Error loading collar ping: $e');
-      }
-    }
-
-    // 3. Fallback: resolve from report / pet record via fetchPetLocation
+    // Resolve static Lost Report Marker location via fetchPetLocation
     if (!_hasCoordinates) {
       try {
         final resolved = await fetchPetLocation(widget.pet);
@@ -225,7 +95,9 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
             if ((_lastUpdated.isEmpty) && resolved.timeRecorded != null) {
               _lastUpdated = resolved.timeRecorded!;
             }
-            _battery ??= resolved.battery;
+            if (_note.isEmpty && resolved.note != null) {
+              _note = resolved.note!;
+            }
           });
         }
       } catch (_) {}
@@ -242,8 +114,8 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
         _isLoading = false;
       });
       if (_lat != null && _lon != null) {
-        _checkSignalStatus(_lat, _lon);
         _mapController.move(ll.LatLng(_lat!, _lon!), 16.0);
+        _resolveAddressForCoords(_lat!, _lon!);
       }
     }
   }
@@ -306,43 +178,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
         debugPrint('[AdminTracking] Error fetching pet with users: $e');
       }
     }
-  }
-
-  void _listenToCollarStream() {
-    final collar = _collarId;
-    if (collar == null || collar.isEmpty) return;
-
-    _locationSub?.cancel();
-    _locationSub = _supabase
-        .from('gps_locations')
-        .stream(primaryKey: ['location_id'])
-        .eq('gps_id', collar)
-        .order('recorded_at', ascending: false)
-        .limit(1)
-        .listen(
-      (data) {
-        if (!mounted || data.isEmpty) return;
-        final latest = data.first;
-        final pLat = (latest['lat'] as num?)?.toDouble();
-        final pLon = (latest['lon'] as num?)?.toDouble();
-
-        if (pLat != null && pLon != null) {
-          setState(() {
-            _lat = pLat;
-            _lon = pLon;
-            _hasCoordinates = true;
-            _battery = (latest['battery_level'] ?? latest['battery']) as int?;
-            _lastUpdated = latest['recorded_at']?.toString() ?? '';
-          });
-          _checkSignalStatus(pLat, pLon);
-          _mapController.move(ll.LatLng(pLat, pLon), 16.0);
-          _resolveAddressForCoords(pLat, pLon);
-        }
-      },
-      onError: (err) {
-        debugPrint('[AdminTracking] Stream error: $err');
-      },
-    );
   }
 
   String _formatTimeAgo(String timestamp) {
@@ -423,8 +258,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
         u?['barangay']?.toString() ??
         'Catanduanes';
 
-    final hasCollar = _collarId != null && _collarId!.isNotEmpty;
-    final isLive = _isLiveGpsActive;
     final targetPoint = ll.LatLng(_lat ?? 13.5938, _lon ?? 124.2381);
 
     final screenWidth = MediaQuery.of(context).size.width;
@@ -434,7 +267,7 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
       backgroundColor: AppColors.background,
       body: Stack(
         children: [
-          // ── 1. Fullscreen Map ──
+          // ── 1. Fullscreen Map (Lost Report Marker Only) ──
           Positioned.fill(
             child: _isLoading
                 ? const Center(
@@ -452,22 +285,11 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                             'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                         userAgentPackageName: 'com.pettrace.app',
                       ),
-                      // ── Catanduanes "No Signal" Overlay (#777, 0.55 opacity) ──
-                      if (_showNoSignalOverlay &&
-                          NoSignalMaskService.instance.isLoaded)
-                        PolygonLayer(
-                          polygons: NoSignalMaskService.instance.polygons,
-                        ),
-                      // ── Geofence boundary & Satellite GPS accuracy margin of error (±2.5m) ──
-                      PetGeofenceLayer(
-                        center: targetPoint,
-                        isGpsActive: isLive,
-                      ),
                       MarkerLayer(
                         markers: [
                           Marker(
                             point: targetPoint,
-                            width: 140,
+                            width: 150,
                             height: 86,
                             alignment: Alignment.topCenter,
                             child: FittedBox(
@@ -489,13 +311,7 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                                         ),
                                       ],
                                       border: Border.all(
-                                        color: _isInNoSignal
-                                            ? const Color(0xFFDC2626)
-                                            : (isLive
-                                                ? const Color(0xFF16A34A)
-                                                : (hasCollar
-                                                    ? const Color(0xFFD97706)
-                                                    : AppColors.primary)),
+                                        color: AppColors.error,
                                         width: 1.5,
                                       ),
                                     ),
@@ -505,20 +321,14 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                                         Container(
                                           width: 8,
                                           height: 8,
-                                          decoration: BoxDecoration(
-                                            color: _isInNoSignal
-                                                ? const Color(0xFFDC2626)
-                                                : (isLive
-                                                    ? const Color(0xFF16A34A)
-                                                    : (hasCollar
-                                                        ? const Color(0xFFD97706)
-                                                        : AppColors.primary)),
+                                          decoration: const BoxDecoration(
+                                            color: AppColors.error,
                                             shape: BoxShape.circle,
                                           ),
                                         ),
                                         const SizedBox(width: 6),
                                         Text(
-                                          _isInNoSignal ? '$petName (Low Signal)' : petName,
+                                          petName,
                                           style: GoogleFonts.inter(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w700,
@@ -528,16 +338,10 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                                       ],
                                     ),
                                   ),
-                                  Icon(
+                                  const Icon(
                                     Icons.location_on,
                                     size: 42,
-                                    color: _isInNoSignal
-                                        ? const Color(0xFFDC2626)
-                                        : (isLive
-                                            ? const Color(0xFF16A34A)
-                                            : (hasCollar
-                                                ? const Color(0xFFD97706)
-                                                : AppColors.primary)),
+                                    color: AppColors.error,
                                   ),
                                 ],
                               ),
@@ -635,11 +439,7 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              // Live / Offline Status Pill
-                              _buildStatusBadge(
-                                  hasCollar: hasCollar,
-                                  isLive: isLive,
-                                  lastUpdated: _lastUpdated),
+                              _buildStatusBadge(),
                             ],
                           ),
                         ),
@@ -651,105 +451,30 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
             ),
           ),
 
-          // ── Signal Warning Banner ──
-          if (_isInNoSignal)
-            Positioned(
-              top: 76,
-              left: 16,
-              right: isWide ? 392 : 16,
-              child: Center(
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF2F2),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: const Color(0xFFF87171),
-                      width: 1.5,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFFDC2626).withOpacity(0.18),
-                        blurRadius: 14,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.warning_amber_rounded,
-                          color: Color(0xFFDC2626), size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Entering low or no signal area',
-                        style: GoogleFonts.inter(
-                          color: const Color(0xFF991B1B),
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-          // ── 3. Floating Re-Center & Signal Overlay Buttons ──
+          // ── 3. Floating Re-Center Button ──
           Positioned(
             right: 16,
             bottom: isWide ? 24 : (_isPanelCollapsed ? 90 : 260),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Material(
-                  color: Colors.white,
-                  elevation: 4,
-                  shadowColor: Colors.black26,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: _showCoverageLegendDialog,
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Icon(
-                        _showNoSignalOverlay
-                            ? Icons.layers_rounded
-                            : Icons.layers_clear_rounded,
-                        color: _showNoSignalOverlay
-                            ? AppColors.primary
-                            : Colors.grey,
-                        size: 22,
-                      ),
-                    ),
-                  ),
+            child: Material(
+              color: Colors.white,
+              elevation: 4,
+              shadowColor: Colors.black26,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () {
+                  _mapController.move(targetPoint, 16.0);
+                },
+                child: const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Icon(Icons.my_location_rounded,
+                      color: AppColors.primary, size: 22),
                 ),
-                const SizedBox(height: 10),
-                Material(
-                  color: Colors.white,
-                  elevation: 4,
-                  shadowColor: Colors.black26,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () {
-                      _mapController.move(targetPoint, 16.0);
-                    },
-                    child: const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: Icon(Icons.my_location_rounded,
-                          color: AppColors.primary, size: 22),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
 
           // ── 4. Responsive Info Panel ──
-          // On Web Desktop: Elegant floating right card (width 360)
-          // On Mobile: Bottom sheet card with collapse toggle
           if (isWide)
             Positioned(
               right: 16,
@@ -766,8 +491,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                   ownerPhone: ownerPhone,
                   ownerEmail: ownerEmail,
                   barangay: barangay,
-                  hasCollar: hasCollar,
-                  isLive: isLive,
                 ),
               ),
             )
@@ -785,8 +508,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                 ownerPhone: ownerPhone,
                 ownerEmail: ownerEmail,
                 barangay: barangay,
-                hasCollar: hasCollar,
-                isLive: isLive,
               ),
             ),
         ],
@@ -794,132 +515,29 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
     );
   }
 
-  Widget _buildStatusBadge({
-    required bool hasCollar,
-    required bool isLive,
-    required String lastUpdated,
-  }) {
-    if (!hasCollar) {
-      if (_hasCoordinates) {
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFEF3C7),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFFCD34D)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.pin_drop_rounded,
-                size: 11,
-                color: Color(0xFFD97706),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                'Pinned (No Collar)',
-                style: GoogleFonts.inter(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: const Color(0xFFB45309),
-                ),
-              ),
-            ],
-          ),
-        );
-      }
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: Colors.blue.shade50,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.blue.shade200),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: const BoxDecoration(
-                color: Color(0xFF2563EB),
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              'No Collar',
-              style: GoogleFonts.inter(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: const Color(0xFF2563EB),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (isLive) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: Colors.green.shade50,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.green.shade300),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: const BoxDecoration(
-                color: Color(0xFF16A34A),
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              'LIVE GPS',
-              style: GoogleFonts.inter(
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                color: const Color(0xFF16A34A),
-                letterSpacing: 0.5,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
+  Widget _buildStatusBadge() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: Colors.amber.shade50,
+        color: const Color(0xFFFEF2F2),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.amber.shade300),
+        border: Border.all(color: const Color(0xFFFECACA)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: const BoxDecoration(
-              color: Color(0xFFD97706),
-              shape: BoxShape.circle,
-            ),
+          const Icon(
+            Icons.pin_drop_rounded,
+            size: 11,
+            color: AppColors.error,
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: 4),
           Text(
-            'OFFLINE',
+            'LOST REPORT PIN',
             style: GoogleFonts.inter(
               fontSize: 10,
               fontWeight: FontWeight.w700,
-              color: const Color(0xFFD97706),
+              color: AppColors.error,
             ),
           ),
         ],
@@ -936,8 +554,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
     required String ownerPhone,
     required String ownerEmail,
     required String barangay,
-    required bool hasCollar,
-    required bool isLive,
   }) {
     return Material(
       color: Colors.white,
@@ -952,48 +568,29 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
           children: [
             Row(
               children: [
-                const Icon(Icons.admin_panel_settings_rounded,
-                    color: AppColors.primary, size: 20),
+                const Icon(Icons.pin_drop_rounded,
+                    color: AppColors.error, size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  'PET TRACKING DETAILS',
+                  'LOST REPORT LOCATION',
                   style: GoogleFonts.inter(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.8,
-                    color: AppColors.primary,
+                    color: AppColors.error,
                   ),
                 ),
               ],
             ),
             const Divider(height: 24),
 
-            // GPS Collar telemetry section
-            Text(
-              'TELEMETRY & STATUS',
-              style: GoogleFonts.inter(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: AppColors.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
+            // Report Marker Summary Box
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: isLive
-                    ? const Color(0xFFF0FDF4)
-                    : (hasCollar
-                        ? const Color(0xFFFFFBEB)
-                        : const Color(0xFFEFF6FF)),
+                color: const Color(0xFFFEF2F2),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: isLive
-                      ? const Color(0xFFBBF7D0)
-                      : (hasCollar
-                          ? const Color(0xFFFDE68A)
-                          : const Color(0xFFBFDBFE)),
-                ),
+                border: Border.all(color: const Color(0xFFFECACA)),
               ),
               child: Column(
                 children: [
@@ -1001,93 +598,29 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Collar ID:',
+                        'Marker Source:',
                         style: GoogleFonts.inter(
                             fontSize: 12, color: AppColors.onSurfaceVariant),
                       ),
                       Text(
-                        hasCollar ? _collarId! : 'None paired',
+                        _sourceLabel.isNotEmpty
+                            ? _sourceLabel
+                            : 'Lost Report Marker',
                         style: GoogleFonts.inter(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: AppColors.onSurface,
+                          color: AppColors.error,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Collar Status:',
-                        style: GoogleFonts.inter(
-                            fontSize: 12, color: AppColors.onSurfaceVariant),
-                      ),
-                      Text(
-                        isLive
-                            ? 'Actively Transmitting'
-                            : (hasCollar
-                                ? 'Offline / Sleep Mode'
-                                : (_hasCoordinates
-                                    ? 'Pinned Report Location'
-                                    : 'No GPS / No Collar')),
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: isLive
-                              ? const Color(0xFF16A34A)
-                              : (hasCollar
-                                  ? const Color(0xFFD97706)
-                                  : (_hasCoordinates
-                                      ? const Color(0xFFB45309)
-                                      : AppColors.primary)),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_battery != null) ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Battery Level:',
-                          style: GoogleFonts.inter(
-                              fontSize: 12, color: AppColors.onSurfaceVariant),
-                        ),
-                        Row(
-                          children: [
-                            Icon(
-                              _battery! > 20
-                                  ? Icons.battery_full_rounded
-                                  : Icons.battery_alert_rounded,
-                              size: 14,
-                              color: _battery! > 20
-                                  ? const Color(0xFF16A34A)
-                                  : AppColors.error,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '$_battery%',
-                              style: GoogleFonts.inter(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.onSurface,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ],
                   if (_lastUpdated.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'Last Update:',
+                          'Reported:',
                           style: GoogleFonts.inter(
                               fontSize: 12, color: AppColors.onSurfaceVariant),
                         ),
@@ -1110,7 +643,7 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
 
             // Coordinates & Address
             Text(
-              'LOCATION COORDINATES',
+              'REPORTED COORDINATES',
               style: GoogleFonts.inter(
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
@@ -1150,6 +683,17 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
                 color: AppColors.onSurfaceVariant,
               ),
             ),
+            if (_note.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Notes: ${_note.trim()}',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  color: AppColors.onSurfaceVariant,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
 
             const Divider(height: 24),
 
@@ -1214,8 +758,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
     required String ownerPhone,
     required String ownerEmail,
     required String barangay,
-    required bool hasCollar,
-    required bool isLive,
   }) {
     return Material(
       color: Colors.white,
@@ -1340,108 +882,6 @@ class _AdminPetTrackingMapScreenState extends State<AdminPetTrackingMapScreen> {
               ],
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  void _showCoverageLegendDialog() {
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Row(
-            children: [
-              const Icon(Icons.cell_tower_rounded,
-                  color: AppColors.primary, size: 24),
-              const SizedBox(width: 8),
-              Text(
-                'Coverage Overlay',
-                style: GoogleFonts.montserrat(
-                    fontSize: 17, fontWeight: FontWeight.w700),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                activeColor: AppColors.primary,
-                title: const Text('No-signal areas',
-                    style:
-                        TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                value: _showNoSignalOverlay,
-                onChanged: (val) {
-                  setDlgState(() => _showNoSignalOverlay = val);
-                  setState(() => _showNoSignalOverlay = val);
-                },
-              ),
-              const Divider(),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      border:
-                          Border.all(color: Colors.grey.shade400, width: 1.5),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text('Clear: Confirmed mobile internet',
-                        style: TextStyle(fontSize: 13)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: const Color(0x8C777777),
-                      border: Border.all(
-                          color: const Color(0xFF555555), width: 1.5),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text('Gray: Weak or no data',
-                        style: TextStyle(fontSize: 13)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '* Note: Gray areas can mean "no tests were run here", not necessarily zero signal.',
-                style: TextStyle(
-                    fontSize: 11,
-                    color: Colors.grey.shade600,
-                    fontStyle: FontStyle.italic),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Source: Speedtest by Ookla (CC BY-NC-SA 4.0)',
-                style: TextStyle(fontSize: 10.5, color: Colors.grey.shade500),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Close'),
-            ),
-          ],
         ),
       ),
     );

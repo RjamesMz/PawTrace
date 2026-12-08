@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../services/auth/auth_service.dart';
+import '../admin/web/admin_web_layout.dart';
 
 /// Reusable BottomNavBar shared across all main screens.
 ///
@@ -109,6 +110,10 @@ class _BottomNavBarState extends State<BottomNavBar> {
     if (widget.onTabSelected != null) {
       widget.onTabSelected!(index);
       return;
+    }
+
+    if (_cachedRole == UserRole.admin || _cachedRole == UserRole.superAdmin) {
+      if (AdminShell.switchToTab(index)) return;
     }
 
     final route = _items[index].route;

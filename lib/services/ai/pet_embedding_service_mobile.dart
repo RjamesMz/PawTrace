@@ -3,14 +3,18 @@
 // All AI inference (species detection + DINOv2 embedding) is delegated to the
 // PetTrace AI Server (FastAPI + YOLOv11 + DINOv2) running on the local laptop.
 //
-// The server URL is configured via [PetEmbeddingService.serverUrl].
-// Change it to your ngrok URL when testing on a real device over the internet.
+// The server URL is resolved dynamically via:
+// 1. Optional runtime override ([setManualServerUrl])
+// 2. Compile-time override (`--dart-define=AI_SERVER_URL=...` via [AppConstants.aiServerUrlOverride])
+// 3. Centralized Supabase `app_config` table (`key = 'ai_server_url'`, e.g. ngrok static domain)
+// 4. Local network fallback ([AppConstants.defaultAiServerFallbackUrl])
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../core/app_constants.dart';
 
 // ─── Typed exception for server unavailability ───────────────────────────────
 
@@ -54,39 +58,77 @@ class PetEmbeddingService {
   static final PetEmbeddingService instance = PetEmbeddingService._();
 
   /// Fallback URL used if Supabase config cannot be fetched.
-  /// Update this to your local IP for development without internet.
-  static const String _fallbackUrl = 'http://192.168.1.5:8000';
+  /// Centralized in [AppConstants.defaultAiServerFallbackUrl].
+  static const String _fallbackUrl = AppConstants.defaultAiServerFallbackUrl;
+
+  /// Optional runtime override for the AI server URL.
+  String? _manualOverrideUrl;
 
   /// Cached server URL — fetched from Supabase `app_config` on first use.
   String? _resolvedUrl;
 
+  /// Normalizes a server base URL by trimming whitespace and trailing slashes.
+  static String _normalizeBaseUrl(String raw) {
+    var clean = raw.trim();
+    while (clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    return clean;
+  }
+
+  /// Sets an explicit runtime override for the AI server base URL
+  /// (e.g., a Cloudflare Quick Tunnel URL) without editing multiple files.
+  void setManualServerUrl(String? url) {
+    if (url == null || url.trim().isEmpty) {
+      _manualOverrideUrl = null;
+    } else {
+      _manualOverrideUrl = _normalizeBaseUrl(url);
+    }
+    _resolvedUrl = null;
+  }
+
   // ── Internal helpers ──────────────────────────────────────────────────────
 
-  /// Fetches the AI server URL from Supabase `app_config` table.
-  /// Caches the result for the rest of the session.
+  /// Resolves the AI server URL using:
+  /// 1. Runtime manual override ([setManualServerUrl])
+  /// 2. Compile-time `--dart-define=AI_SERVER_URL=...` ([AppConstants.aiServerUrlOverride])
+  /// 3. Supabase `app_config` table (`key = 'ai_server_url'`)
+  /// 4. Local fallback ([_fallbackUrl])
   Future<String> _resolveServerUrl() async {
+    if (_manualOverrideUrl != null && _manualOverrideUrl!.isNotEmpty) {
+      return _manualOverrideUrl!;
+    }
+
+    if (AppConstants.aiServerUrlOverride.trim().isNotEmpty) {
+      final envUrl = _normalizeBaseUrl(AppConstants.aiServerUrlOverride);
+      _resolvedUrl = envUrl;
+      return envUrl;
+    }
+
     if (_resolvedUrl != null) return _resolvedUrl!;
 
     try {
       final row = await Supabase.instance.client
           .from('app_config')
           .select('value')
-          .eq('key', 'ai_server_url')
+          .eq('key', AppConstants.aiServerConfigKey)
           .maybeSingle();
 
       final url = (row?['value'] as String?)?.trim();
       if (url != null && url.isNotEmpty) {
-        _resolvedUrl = url;
-        debugPrint('[PetTrace] AI server URL loaded from Supabase: $url');
-        return url;
+        final normalized = _normalizeBaseUrl(url);
+        _resolvedUrl = normalized;
+        debugPrint('[PetTrace] AI server URL loaded from Supabase: $normalized');
+        return normalized;
       }
     } catch (e) {
       debugPrint('[PetTrace] Could not fetch server URL from Supabase: $e');
     }
 
-    debugPrint('[PetTrace] Using fallback server URL: $_fallbackUrl');
-    _resolvedUrl = _fallbackUrl;
-    return _fallbackUrl;
+    final normalizedFallback = _normalizeBaseUrl(_fallbackUrl);
+    debugPrint('[PetTrace] Using fallback server URL: $normalizedFallback');
+    _resolvedUrl = normalizedFallback;
+    return normalizedFallback;
   }
 
   /// Clears the cached URL so the next call re-fetches from Supabase.
@@ -109,7 +151,8 @@ class PetEmbeddingService {
       try {
         final uri = await _uri(path);
         final request = http.MultipartRequest('POST', uri);
-        // Localtunnel (loca.lt) requires this header to bypass its interstitial reminder page
+        // Bypass browser interstitial warning pages on ngrok / localtunnel
+        request.headers['ngrok-skip-browser-warning'] = 'true';
         request.headers['bypass-tunnel-reminder'] = 'true';
         request.files.add(
           await http.MultipartFile.fromPath('file', imageFile.path),
@@ -120,11 +163,13 @@ class PetEmbeddingService {
         if (streamed.statusCode != 200) {
           debugPrint('[PetTrace] Server error ${streamed.statusCode}: $body');
           if (attempt < maxAttempts &&
-              (streamed.statusCode == 502 ||
+              (streamed.statusCode == 404 ||
+                  streamed.statusCode == 502 ||
                   streamed.statusCode == 503 ||
                   streamed.statusCode == 504)) {
             debugPrint(
-                '[PetTrace] Gateway/cold start (${streamed.statusCode}) on attempt $attempt/$maxAttempts. Retrying in 1.2s...');
+                '[PetTrace] Gateway/cold start (${streamed.statusCode}) on attempt $attempt/$maxAttempts. Refreshing URL cache and retrying in 1.2s...');
+            clearUrlCache();
             await Future.delayed(const Duration(milliseconds: 1200));
             continue;
           }
@@ -136,7 +181,9 @@ class PetEmbeddingService {
         debugPrint(
             '[PetTrace] SocketException ($path, attempt $attempt/$maxAttempts): $e');
         if (attempt < maxAttempts) {
-          debugPrint('[PetTrace] Retrying after socket disconnect in 1.2s...');
+          debugPrint(
+              '[PetTrace] Refreshing URL cache and retrying after socket disconnect in 1.2s...');
+          clearUrlCache();
           await Future.delayed(const Duration(milliseconds: 1200));
           continue;
         }
@@ -146,7 +193,9 @@ class PetEmbeddingService {
         debugPrint(
             '[PetTrace] HTTP client error ($path, attempt $attempt/$maxAttempts): $e');
         if (attempt < maxAttempts) {
-          debugPrint('[PetTrace] Retrying after client error in 1.2s...');
+          debugPrint(
+              '[PetTrace] Refreshing URL cache and retrying after client error in 1.2s...');
+          clearUrlCache();
           await Future.delayed(const Duration(milliseconds: 1200));
           continue;
         }
@@ -161,7 +210,9 @@ class PetEmbeddingService {
             '[PetTrace] Server call failed ($path, attempt $attempt/$maxAttempts): $msg');
         if (msg.contains('TimeoutException') || msg.contains('timed out')) {
           if (attempt < maxAttempts) {
-            debugPrint('[PetTrace] Timeout on attempt $attempt, retrying...');
+            debugPrint(
+                '[PetTrace] Timeout on attempt $attempt, refreshing URL cache and retrying...');
+            clearUrlCache();
             await Future.delayed(const Duration(milliseconds: 1000));
             continue;
           }

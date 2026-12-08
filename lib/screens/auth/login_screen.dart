@@ -634,7 +634,7 @@ class _LoginScreenState extends State<LoginScreen> {
         // Footer note
         Center(
           child: Text(
-            'Admin accounts are managed by the Super Administrator.',
+            'Admin accounts are managed by the system developer.',
             textAlign: TextAlign.center,
             style: GoogleFonts.inter(
               fontSize: 11.5,

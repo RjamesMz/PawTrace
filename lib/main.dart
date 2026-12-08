@@ -25,6 +25,7 @@ import 'screens/user/lost_pet/report_lost_pet.dart';
 import 'screens/legal/legal_screen.dart';
 
 // Screens - Admin
+import 'widgets/admin/web/admin_web_layout.dart';
 import 'screens/admin/user_management/user_management_screen.dart';
 import 'screens/admin/pets/admin_pets_screen.dart';
 import 'screens/admin/dashboard/admin_home_screen.dart';
@@ -121,14 +122,6 @@ class PetTraceApp extends StatelessWidget {
         AppRoutes.profilePetRegistration: (_) => const MainAppLayout(initialIndex: 3),
         AppRoutes.settings: (_) => const MainAppLayout(initialIndex: 4),
 
-        AppRoutes.barangayAdminHome: (_) => const AdminHomeScreen(),
-        AppRoutes.adminHome: (_) => const AdminHomeScreen(),
-        AppRoutes.superAdminHome: (_) => const SuperAdminScreen(),
-        AppRoutes.adminPets: (_) => const AdminPetsScreen(),
-        AppRoutes.adminReports: (_) => const AdminReportsScreen(),
-        AppRoutes.userManagement: (_) => const UserManagementScreen(),
-        AppRoutes.adminSettings: (_) => const AdminSettingsScreen(),
-
         // ─── Lost pet flow ────────────────────────────────────────────────────
         AppRoutes.reportLostPet: (_) => const ReportLostPetScreen(),
         '/report-lost': (_) => const ReportLostPetScreen(),
@@ -151,11 +144,52 @@ class PetTraceApp extends StatelessWidget {
         '/verify': (_) => const EmailVerifiedScreen(),
       },
 
-      // Handle dynamic paths, tokens, and verification deep links
+      // Handle dynamic paths, tokens, verification deep links, and smooth Admin tab transitions
       onGenerateRoute: (settings) {
         final rawName = settings.name ?? '';
         final uri = Uri.tryParse(rawName);
         final path = uri?.path ?? '';
+
+        // Smooth, zero-reload transition for Admin navigation tabs so the sidebar
+        // and top header stay stationary while the inner body cross-fades smoothly.
+        int? adminTabIndex;
+        bool? isSuperAdmin;
+        switch (rawName) {
+          case AppRoutes.barangayAdminHome:
+          case AppRoutes.adminHome:
+            adminTabIndex = 0;
+            isSuperAdmin = false;
+            break;
+          case AppRoutes.superAdminHome:
+            adminTabIndex = 0;
+            isSuperAdmin = true;
+            break;
+          case AppRoutes.adminPets:
+            adminTabIndex = 1;
+            break;
+          case AppRoutes.adminReports:
+            adminTabIndex = 2;
+            break;
+          case AppRoutes.userManagement:
+            adminTabIndex = 3;
+            break;
+          case AppRoutes.adminSettings:
+            adminTabIndex = 4;
+            break;
+        }
+        if (adminTabIndex != null) {
+          final targetIndex = adminTabIndex;
+          final targetSuper = isSuperAdmin;
+          return PageRouteBuilder(
+            settings: settings,
+            transitionDuration: Duration.zero,
+            reverseTransitionDuration: Duration.zero,
+            pageBuilder: (_, __, ___) => AdminShell(
+              initialIndex: targetIndex,
+              isSuperAdmin: targetSuper,
+            ),
+          );
+        }
 
         final isRecovery = rawName.contains('type=recovery') ||
             rawName.contains('recovery') ||

@@ -138,6 +138,14 @@ class _UpdatePetPhotosSheetState extends State<UpdatePetPhotosSheet> {
           });
         }
       }
+    } on PetTraceServerException catch (e) {
+      debugPrint('[PetTrace] Update sheet AI server unreachable: ${e.message}');
+      if (mounted) {
+        setState(() {
+          _slotValid[slot] = false;
+          _slotError[slot] = 'AI server offline';
+        });
+      }
     } catch (e) {
       debugPrint('[PetTrace] Update sheet slot validation error: $e');
       if (mounted) {

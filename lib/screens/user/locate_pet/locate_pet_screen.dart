@@ -204,18 +204,33 @@ class _LocatePetScreenState extends State<LocatePetScreen> {
       selectedSegment = null;
     });
 
-    final track = await PetTrackingHistoryService.instance.fetchDailyTrack(
-      collarId: currentCollarId ?? '',
-      date: targetDate,
-      fallbackLat: lat,
-      fallbackLon: lon,
-    );
+    final PetDailyTrack track;
+    try {
+      track = await PetTrackingHistoryService.instance.fetchDailyTrack(
+        collarId: currentCollarId ?? '',
+        date: targetDate,
+        fallbackLat: lat,
+        fallbackLon: lon,
+      );
+    } catch (e, st) {
+      debugPrint('[LocatePetScreen] History load failed: $e\n$st');
+      if (mounted) setState(() => isLoadingHistory = false);
+      return;
+    }
 
     if (!mounted) return;
+    debugPrint('[LocatePetScreen] History track: collar=$currentCollarId '
+        'date=$targetDate points=${track.points.length} '
+        'segments=${track.segments.length}');
 
     setState(() {
       dailyTrack = track;
       isLoadingHistory = false;
+    });
+
+    // Fill in addresses in the background without blocking the route display
+    PetTrackingHistoryService.instance.resolveAddresses(track, () {
+      if (mounted && identical(dailyTrack, track)) setState(() {});
     });
 
     // Fit camera to the route path
@@ -394,18 +409,18 @@ class _LocatePetScreenState extends State<LocatePetScreen> {
                                 Polyline(
                                   points: dailyTrack!.points,
                                   color: const Color(0xFF6366F1),
-                                  strokeWidth: 5.0,
+                                  strokeWidth: 3.0,
                                   borderColor: Colors.white,
-                                  borderStrokeWidth: 1.5,
+                                  borderStrokeWidth: 1.0,
                                 ),
                                 // Highlighted segment (bright green when tapped)
                                 if (selectedSegment != null && selectedSegment!.points.length > 1)
                                   Polyline(
                                     points: selectedSegment!.points,
                                     color: const Color(0xFF22C55E),
-                                    strokeWidth: 7.0,
+                                    strokeWidth: 5.0,
                                     borderColor: Colors.white,
-                                    borderStrokeWidth: 2.0,
+                                    borderStrokeWidth: 1.5,
                                   ),
                               ],
                             ),

@@ -337,7 +337,7 @@ class PetPhotoSlotCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Checking Match...',
+                          'Verifying...',
                           style: GoogleFonts.inter(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w600,

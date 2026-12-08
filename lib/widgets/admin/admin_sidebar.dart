@@ -4,6 +4,7 @@ import '../../core/app_colors.dart';
 import '../../core/app_constants.dart';
 import '../../core/app_routes.dart';
 import '../../services/auth/auth_service.dart';
+import 'web/admin_web_layout.dart';
 
 /// Reusable sidebar navigation widget for Flutter Web (≥800 px).
 ///
@@ -252,6 +253,7 @@ class _AdminSidebarState extends State<AdminSidebar> {
         child: GestureDetector(
           onTap: () {
             if (!isActive) {
+              if (AdminShell.switchToTab(i)) return;
               Navigator.pushReplacementNamed(context, item.route);
             }
           },

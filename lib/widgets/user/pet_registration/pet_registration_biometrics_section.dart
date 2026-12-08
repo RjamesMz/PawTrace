@@ -60,7 +60,7 @@ class PetRegistrationBiometricsSection extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          'Upload a clear face photo (required). Secondary angles are automatically analyzed with AI to ensure they match the same pet (≥ 75% match threshold).',
+          'Upload a clear face photo (required). Optional side and unique-feature photos help improve AI recognition accuracy.',
           style: GoogleFonts.inter(
             fontSize: 12,
             color: AppColors.onSurfaceVariant,

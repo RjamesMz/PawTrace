@@ -6,7 +6,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/app_colors.dart';
 import '../../screens/admin/pets/admin_pet_tracking_map_screen.dart';
-import '../user/locate_pet/pet_geofence_layer.dart';
 import '../../services/geo/reverse_geocode_service.dart';
 
 bool isValidCollarId(String? raw) {
@@ -50,109 +49,27 @@ class PetLocationResult {
   });
 }
 
-/// Helper function to fetch the most accurate last known location of any pet.
+/// Helper function to fetch the Lost Report Marker location of a pet for Admin view.
+/// (Admins only view the static lost report marker, never live GPS device tracking.)
 ///
 /// Priority:
-/// 1. Live/Last GPS ping from 'gps_locations' if pet has a gps_id.
-/// 2. Active or recent lost report in 'lost_reports' table.
-/// 3. Pet record fields: 'last_seen_address', 'last_seen_lat', 'last_seen_lon'.
-/// 4. Regex coordinates extraction from 'last_seen_address' (Lat: ..., Lng: ...).
-/// 5. Fallback to registered barangay in Catanduanes.
+/// 1. Active or recent lost report in 'lost_reports' table.
+/// 2. Pet/report record fields: 'last_seen_address', 'last_seen_lat', 'last_seen_lon'.
+/// 3. Regex coordinates extraction from 'last_seen_address' (Lat: ..., Lng: ...).
+/// 4. Fallback to registered barangay in Catanduanes.
 Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
   final supabase = Supabase.instance.client;
   final petId = pet['pet_id'] ?? pet['id'];
-  String collarId = (pet['gps_id'] ??
-          (pet['pets'] is Map ? pet['pets']['gps_id'] : null) ??
-          '')
-      .toString()
-      .trim();
-  if (!isValidCollarId(collarId) && petId != null) {
-    try {
-      final petRow = await supabase
-          .from('pets')
-          .select('gps_id, last_seen_lat, last_seen_lon, last_seen_address, barangay')
-          .eq('pet_id', petId)
-          .maybeSingle();
-      if (petRow != null) {
-        final dbCollar = petRow['gps_id']?.toString().trim() ?? '';
-        if (isValidCollarId(dbCollar)) {
-          collarId = dbCollar;
-          pet['gps_id'] = dbCollar;
-        }
-        pet['last_seen_lat'] ??= petRow['last_seen_lat'];
-        pet['last_seen_lon'] ??= petRow['last_seen_lon'];
-        pet['last_seen_address'] ??= petRow['last_seen_address'];
-      }
-    } catch (_) {}
-  }
-  final hasPairedCollar = isValidCollarId(collarId);
-  if (hasPairedCollar) {
-    pet['gps_id'] = collarId;
-  }
-  final petStatus = (pet['status'] ?? '').toString().toLowerCase();
 
   double? lat;
   double? lon;
   String? rawAddress;
   String? timeRecorded;
   String? note;
-  String sourceLabel = 'Registered Address';
-  Color sourceColor = const Color(0xFF2563EB); // Blue
-  bool isLiveCollar = false;
-  int? battery;
+  String sourceLabel = 'Lost Report Marker';
+  Color sourceColor = AppColors.error;
 
-  // 1. If pet has a collar assigned, fetch the latest collar GPS ping
-  if (collarId.isNotEmpty &&
-      collarId.toUpperCase() != 'N/A' &&
-      collarId.toUpperCase() != 'NONE' && hasPairedCollar) {
-    try {
-      final collarPing = await supabase
-          .from('gps_locations')
-          .select()
-          .eq('gps_id', collarId)
-          .order('recorded_at', ascending: false)
-          .limit(1)
-          .maybeSingle();
-
-      if (collarPing != null) {
-        final pLat = (collarPing['lat'] as num?)?.toDouble();
-        final pLon = (collarPing['lon'] as num?)?.toDouble();
-        if (pLat != null && pLon != null) {
-          lat = pLat;
-          lon = pLon;
-          timeRecorded = collarPing['recorded_at']?.toString();
-          battery = (collarPing['battery_level'] ?? collarPing['battery']) as int?;
-
-          bool isFreshPing = false;
-          final tr = timeRecorded;
-          if (tr != null && tr.isNotEmpty) {
-            try {
-              DateTime dt = DateTime.parse(tr);
-              if (!tr.endsWith('Z') && !tr.contains('+')) {
-                dt = DateTime.parse('${tr}Z');
-              }
-              final diff = DateTime.now().difference(dt.toLocal());
-              isFreshPing = !diff.isNegative && diff.inSeconds <= 180;
-            } catch (_) {}
-          }
-
-          if (isFreshPing) {
-            isLiveCollar = true;
-            sourceLabel = 'Live GPS Collar';
-            sourceColor = const Color(0xFF16A34A); // Green
-          } else {
-            isLiveCollar = false;
-            sourceLabel = 'Collar Offline (Last Known)';
-            sourceColor = const Color(0xFFD97706); // Amber
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('[PetLocation] Error fetching collar location: $e');
-    }
-  }
-
-  // 2. Check lost_reports table for this pet
+  // 1. Check lost_reports table for this pet
   if (petId != null) {
     try {
       final reports = await supabase
@@ -182,10 +99,10 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
         final rLon = (r['last_seen_lon'] as num?)?.toDouble() ??
             (r['lon'] as num?)?.toDouble();
 
-        if (rLat != null && rLon != null && (lat == null || lon == null)) {
+        if (rLat != null && rLon != null) {
           lat = rLat;
           lon = rLon;
-          sourceLabel = 'Lost Pet Report';
+          sourceLabel = 'Lost Report Marker';
           sourceColor = AppColors.error;
         }
       }
@@ -194,13 +111,15 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
     }
   }
 
-  // 3. Check pet record directly
+  // 2. Check passed report/pet record directly
   if (rawAddress == null || rawAddress.isEmpty) {
     final petLastSeen = pet['last_seen_address']?.toString() ?? '';
     if (petLastSeen.isNotEmpty) {
       rawAddress = petLastSeen;
     }
   }
+  note ??= pet['description']?.toString();
+  timeRecorded ??= pet['reported_at']?.toString();
 
   if (lat == null || lon == null) {
     final pLat = (pet['last_seen_lat'] as num?)?.toDouble();
@@ -208,12 +127,12 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
     if (pLat != null && pLon != null) {
       lat = pLat;
       lon = pLon;
-      sourceLabel = 'Last Seen Record';
-      sourceColor = AppColors.primary;
+      sourceLabel = 'Lost Report Marker';
+      sourceColor = AppColors.error;
     }
   }
 
-  // 4. Regex coordinates extraction from any text in rawAddress or pet['last_seen_address']
+  // 3. Regex coordinates extraction from any text in rawAddress or pet['last_seen_address']
   if (lat == null || lon == null) {
     final textToSearch = '${rawAddress ?? ''} ${pet['last_seen_address'] ?? ''}';
     final match = RegExp(r'Lat:\s*([-\d.]+),\s*(?:Lng|Lon):\s*([-\d.]+)', caseSensitive: false)
@@ -224,10 +143,8 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
       if (parsedLat != null && parsedLon != null) {
         lat = parsedLat;
         lon = parsedLon;
-        if (sourceLabel == 'Registered Address') {
-          sourceLabel = 'Reported Coordinates';
-          sourceColor = AppColors.primary;
-        }
+        sourceLabel = 'Lost Report Marker';
+        sourceColor = AppColors.error;
       }
     }
   }
@@ -253,8 +170,7 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
 
   final bool hasCoordinates = (lat != null && lon != null);
   if (hasCoordinates &&
-      (sourceLabel.contains('Collar') ||
-          displayAddress == 'Catanduanes' ||
+      (displayAddress == 'Catanduanes' ||
           displayAddress == '$barangay, Catanduanes' ||
           displayAddress.toLowerCase() == barangay.toLowerCase())) {
     try {
@@ -264,11 +180,11 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
       }
     } catch (_) {}
   }
-  if (!hasCoordinates && !isLiveCollar) {
-    sourceLabel = 'No GPS Connected';
+  if (!hasCoordinates) {
+    sourceLabel = 'No Report Coordinates';
     sourceColor = const Color(0xFF64748B);
   }
-  // Default to San Andres / Virac Catanduanes center if no GPS available
+  // Default to San Andres / Virac Catanduanes center if no coordinates pinned
   final double finalLat = lat ?? 13.5938;
   final double finalLon = lon ?? 124.2381;
 
@@ -281,8 +197,8 @@ Future<PetLocationResult> fetchPetLocation(Map<String, dynamic> pet) async {
     note: note,
     sourceLabel: sourceLabel,
     sourceColor: sourceColor,
-    isLiveCollar: isLiveCollar,
-    battery: battery,
+    isLiveCollar: false,
+    battery: null,
     hasCoordinates: hasCoordinates,
   );
 }
@@ -374,7 +290,7 @@ class _PetLocationMapDialogState extends State<PetLocationMapDialog> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Pulling collar GPS and last known location records...',
+                      'Loading lost report location marker...',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
                         fontSize: 13,
@@ -797,10 +713,6 @@ class _PetLocationMapDialogState extends State<PetLocationMapDialog> {
                 urlTemplate:
                     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.pettrace.app',
-              ),
-              PetGeofenceLayer(
-                center: targetPoint,
-                isGpsActive: loc.isLiveCollar,
               ),
               MarkerLayer(
                 markers: [

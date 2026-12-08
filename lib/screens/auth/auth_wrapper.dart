@@ -10,8 +10,7 @@ import '../../core/app_constants.dart';
 import 'login_screen.dart';
 import '../../widgets/common/change_password_dialog.dart';
 import '../../widgets/user/main_app_layout.dart';
-import '../admin/dashboard/admin_home_screen.dart';
-import '../super_admin/super_admin_screen.dart';
+import '../../widgets/admin/web/admin_web_layout.dart';
 
 /// Listens to Supabase auth state and redirects to the correct screen.
 ///
@@ -106,10 +105,10 @@ class _AuthWrapperState extends State<AuthWrapper> {
             final role = roleSnap.data ?? UserRole.user;
 
             if (role == UserRole.superAdmin) {
-              return const SuperAdminScreen();
+              return const AdminShell(initialIndex: 0, isSuperAdmin: true);
             }
             if (role == UserRole.admin) {
-              return const AdminHomeScreen();
+              return const AdminShell(initialIndex: 0, isSuperAdmin: false);
             }
 
             // Regular user on Web platform is restricted

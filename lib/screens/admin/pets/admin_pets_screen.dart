@@ -520,7 +520,6 @@ class _AdminPetsScreenState extends State<AdminPetsScreen> {
     );
   }
 
-
   @override
   Widget build(BuildContext context) {
     if (ResponsiveBreakpoints.of(context).isDesktop) {
@@ -1357,9 +1356,8 @@ class _AdminPetsScreenState extends State<AdminPetsScreen> {
                 Expanded(child: _buildFilterChips()),
                 const SizedBox(width: 8),
                 IconButton.filled(
-                  onPressed: _currentExportPets.isEmpty
-                      ? null
-                      : _exportCurrentToPdf,
+                  onPressed:
+                      _currentExportPets.isEmpty ? null : _exportCurrentToPdf,
                   icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
                   tooltip: 'Export to PDF',
                   style: IconButton.styleFrom(
@@ -1458,8 +1456,8 @@ class _AdminPetsScreenState extends State<AdminPetsScreen> {
                           onPressed: _currentExportPets.isEmpty
                               ? null
                               : _exportCurrentToPdf,
-                          icon:
-                              const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                          icon: const Icon(Icons.picture_as_pdf_outlined,
+                              size: 18),
                           label: Text('Export to PDF',
                               style: GoogleFonts.inter(
                                   fontSize: 13, fontWeight: FontWeight.w600)),

@@ -33,10 +33,10 @@ class PetTrackSegment {
   final double startLon;
   final double endLat;
   final double endLon;
-  final String address;
+  String address;
   final List<ll.LatLng> points;
 
-  const PetTrackSegment({
+  PetTrackSegment({
     required this.isMoving,
     required this.startTime,
     required this.endTime,
@@ -212,21 +212,29 @@ class PetTrackingHistoryService {
 
     List<Map<String, dynamic>> rows = [];
     try {
-      final res = await Supabase.instance.client
-          .from('gps_locations')
-          .select('lat, lon, recorded_at, battery_level, battery')
-          .eq('gps_id', collarId)
-          .gte('recorded_at', startUtcIso)
-          .lte('recorded_at', endUtcIso)
-          .order('recorded_at', ascending: true);
-      if (res is List) {
-        rows = List<Map<String, dynamic>>.from(res);
+      // Page through results: Supabase caps a single response at 1000 rows,
+      // which would silently truncate a busy day's trail.
+      const pageSize = 1000;
+      for (var from = 0; from < 20000; from += pageSize) {
+        final res = await Supabase.instance.client
+            .from('gps_locations')
+            .select()
+            .eq('gps_id', collarId)
+            .gte('recorded_at', startUtcIso)
+            .lte('recorded_at', endUtcIso)
+            .order('recorded_at', ascending: true)
+            .range(from, from + pageSize - 1);
+        final page = List<Map<String, dynamic>>.from(res as List);
+        rows.addAll(page);
+        if (page.length < pageSize) break;
       }
     } catch (e) {
       debugPrint('[PetTrackingHistoryService] Fetch error: $e');
     }
 
     final rawPoints = <PetTrackPoint>[];
+    debugPrint('[PetTrackingHistoryService] collar="$collarId" '
+        'range=$startUtcIso → $endUtcIso rows=${rows.length}');
     for (final r in rows) {
       final rLat = (r['lat'] as num?)?.toDouble();
       final rLon = (r['lon'] as num?)?.toDouble();
@@ -340,23 +348,41 @@ class PetTrackingHistoryService {
         currentGroup.add(curr);
       } else {
         // State changed: finish current segment
-        segments.add(await _buildSegment(currentGroup, isCurrentMoving));
+        segments.add(_buildSegment(currentGroup, isCurrentMoving));
         currentGroup = [prev, curr];
         isCurrentMoving = isPointMoving;
       }
     }
 
     if (currentGroup.isNotEmpty) {
-      segments.add(await _buildSegment(currentGroup, isCurrentMoving));
+      segments.add(_buildSegment(currentGroup, isCurrentMoving));
     }
 
     return segments;
   }
 
-  Future<PetTrackSegment> _buildSegment(
+  /// Resolves segment addresses in the background (rate-limited), so the
+  /// route can be shown immediately without waiting on reverse geocoding.
+  Future<void> resolveAddresses(
+    PetDailyTrack track,
+    void Function() onUpdate,
+  ) async {
+    for (final seg in track.segments) {
+      final key =
+          '${seg.endLat.toStringAsFixed(4)},${seg.endLon.toStringAsFixed(4)}';
+      final cached = _addressCache.containsKey(key);
+      seg.address = await reverseGeocode(seg.endLat, seg.endLon);
+      onUpdate();
+      if (!cached) {
+        await Future.delayed(const Duration(milliseconds: 1100));
+      }
+    }
+  }
+
+  PetTrackSegment _buildSegment(
     List<PetTrackPoint> group,
     bool isMoving,
-  ) async {
+  ) {
     final start = group.first;
     final end = group.last;
 
@@ -372,7 +398,9 @@ class PetTrackingHistoryService {
 
     // Step estimate: approx 1.35 steps per meter for dogs/cats
     final stepCount = (segmentDistance * 1.35).round();
-    final address = await reverseGeocode(end.lat, end.lon);
+    final address = _addressCache[
+            '${end.lat.toStringAsFixed(4)},${end.lon.toStringAsFixed(4)}'] ??
+        'Locating...';
 
     return PetTrackSegment(
       isMoving: isMoving,
